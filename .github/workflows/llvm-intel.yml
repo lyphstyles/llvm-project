@@ -1,14 +1,14 @@
-name: LLVM 21 Intel dependency preflight
+name: LLVM 21 Intel static dependency
 on:
   push:
     branches: [velox-build/llvm21-macos-x86_64]
 permissions:
   contents: read
 jobs:
-  inspect:
+  build:
     if: github.repository_id == '1064319418' && github.event.repository.private == false && github.run_attempt == 1
     runs-on: macos-26-intel
-    timeout-minutes: 5
+    timeout-minutes: 335
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
@@ -25,7 +25,42 @@ jobs:
           df -k "$RUNNER_TEMP"
           test "$(sysctl -n hw.logicalcpu)" -ge 2
           test "$(sysctl -n hw.memsize)" -ge 12884901888
-          test "$(df -k "$RUNNER_TEMP" | awk 'END{print $4}')" -ge 12582912
+          test "$(df -k "$RUNNER_TEMP" | awk 'END{print $4}')" -ge 16777216
           xcodebuild -version | grep -Fx 'Build version 17F42'
           test "$(xcrun --show-sdk-version)" = 26.5
           xcrun clang --version | grep -F 'clang-2100.1.1.101'
+          git init -q
+          git fetch --depth=1 --no-tags https://github.com/lyphstyles/llvm-project.git "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B monitor.py
+      - name: Upload single dependency
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: velox-llvm-21.0.0git-macos-x86_64-static-${{ github.run_id }}
+          path: velox-llvm-21.0.0git-macos-x86_64-static/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Show bounded diagnostic evidence
+        if: failure()
+        shell: bash
+        run: |
+          for file in toolchain.json missing.txt system.txt header-result.json; do
+            if test -f "$file"; then head -c 10000 "$file"; fi
+          done
+    outputs:
+      digest: ${{ steps.upload.outputs.artifact-digest }}
+  provenance:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-name: velox-llvm-21.0.0git-macos-x86_64-static-${{ github.run_id }}.zip
+          subject-digest: sha256:${{ needs.build.outputs.digest }}
