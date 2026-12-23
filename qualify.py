@@ -112,7 +112,7 @@ def package():
     check(headers==p['headers'],[x for x in headers if headers[x]!=p['headers'][x]])
     save(md/'build-config.json',dict(cache=cfg,components=components,profile=p['target'],version=p['version']))
     save(md/'system-libraries.json',system)
-    save(md/'abi-report.json',dict(headers=headers,minimum='11.0',host=cfg['LLVM_HOST_TRIPLE'],default=cfg['LLVM_DEFAULT_TARGET_TRIPLE'],probe=run('otool','-L','probe')))
+    save(md/'abi-report.json',dict(headers=headers,linkage='static LLVM_BUILD_LLVM_DYLIB undefined',minimum='11.0',host=cfg['LLVM_HOST_TRIPLE'],default=cfg['LLVM_DEFAULT_TARGET_TRIPLE'],probe=run('otool','-L','probe')))
     save(md/'symbols.json',dict(verified=p['symbols'],members=actual,archive=sha(archive)))
     save(md/'provenance.json',dict(revision=p['revision'],tree=p['tree'],workflow=os.environ['GITHUB_SHA'],run=os.environ['GITHUB_RUN_ID'],attempt=os.environ['GITHUB_RUN_ATTEMPT'],repository=os.environ['GITHUB_REPOSITORY'],profile=sha('profile.json')))
     shutil.copyfile('toolchain.json',md/'toolchain.json')

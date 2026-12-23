@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-export LC_ALL=C ZERO_AR_DATE=1
+export LC_ALL=C ZERO_AR_DATE=1 PYTHONDONTWRITEBYTECODE=1
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 export CC="$(xcrun --find clang)" CXX="$(xcrun --find clang++)"
 export MACOSX_DEPLOYMENT_TARGET=11.0
