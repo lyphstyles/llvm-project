@@ -1,0 +1,56 @@
+name: Preserve verified LLVM 21 Intel ZIP
+on:
+  push:
+    branches: [velox-build/llvm21-macos-x86_64]
+permissions: {}
+jobs:
+  preserve:
+    if: github.repository_id == '1064319418' && github.event.repository.private == false && github.event.before == 'c261fbc3edb272f0a7ea120e826fa62ab8c56060' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+    env:
+      REPO: lyphstyles/llvm-project
+      TAG: velox-llvm-21.0.0git-macos-x86_64-static-0c42aeff9e2e-v1
+      PRODUCER: 07b8538e6d3557c307f6fb10664493c01deb64b3
+      FILE: velox-llvm-21.0.0git-macos-x86_64-static-51236193780.zip
+      SHA: f86614aa93289b0eeec55dc7d03e4bd9608606bb5a1202c5715b21e5b4af2332
+    steps:
+      - name: Authenticate bytes and publish dependency only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = "$REPO"
+          api="repos/$REPO"
+          test "$(gh api "$api/commits/$GITHUB_SHA" --jq '.parents[0].sha')" = c261fbc3edb272f0a7ea120e826fa62ab8c56060
+          test "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" = bd4f97792addc30e9f6aabc143e1ab2b9c7abff7
+          test "$(gh api "$api/git/matching-refs/tags/$TAG" --jq length)" = 0
+          test "$(gh api "$api/releases" --jq length)" = 0
+          for id in 51236193780 51250261643; do
+            gh api "$api/actions/runs/$id" | jq -e '.conclusion=="success" and .run_attempt==1 and .event=="push" and ((.id==51236193780 and .head_sha==env.PRODUCER) or (.id==51250261643 and .head_sha=="c261fbc3edb272f0a7ea120e826fa62ab8c56060"))'
+          done
+          gh api "$api/actions/artifacts/17628570593" | jq -e '.expired==false and .size_in_bytes==39113385 and (.name+".zip")==env.FILE and .digest==("sha256:"+env.SHA) and .workflow_run.id==51236193780 and .workflow_run.head_sha==env.PRODUCER'
+          gh api "$api/actions/artifacts/17628570593/zip" >"$FILE"
+          printf '%s  %s\n' "$SHA" "$FILE" >SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh attestation verify "$FILE" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/llvm-intel.yml" --source-digest "$PRODUCER" --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+          printf '%s\n\n' 'LLVM 21.0.0git static dependency for Intel macOS only. This tag identifies the build recipe. Use the attached ZIP, not the automatically generated recipe source archives.' 'LLVM revision 0c42aeff9e2ec4aa41952ef24fd6b56789d3e404. X86 backend, macOS 11.0 minimum. The historical empty default target is preserved. Select X86 explicitly.' 'The ZIP contains libLLVM.a, selected headers, notices and verification metadata. Verify it with SHA256SUMS.' 'Build https://github.com/lyphstyles/llvm-project/actions/runs/51236193780' 'Independent verification https://github.com/lyphstyles/llvm-project/actions/runs/51250261643' >notes
+          gh release create "$TAG" "$FILE" SHA256SUMS --repo "$REPO" --target "$PRODUCER" --latest=false --title 'LLVM 21.0.0git static · Intel macOS · v1' --notes-file notes
+          test "$(gh api "$api/git/ref/tags/$TAG" --jq .object.sha)" = "$PRODUCER"
+          gh api "$api/releases/tags/$TAG" | jq -e '.draft==false and (.assets|length)==2 and any(.assets[]; .name==env.FILE and .digest==("sha256:"+env.SHA))'
+      - name: Check public assets without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir public && cd public
+          for item in SHA256SUMS "$FILE"; do
+            curl -qfsSL --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors --max-filesize 39113385 "https://github.com/$REPO/releases/download/$TAG/$item" -o "$item"
+          done
+          cmp SHA256SUMS ../SHA256SUMS
+          sha256sum --check SHA256SUMS
