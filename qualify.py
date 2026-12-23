@@ -69,7 +69,15 @@ def package():
             name=path.stem[3:]
         check(name in 'c++ c++abi System z xml2 edit ncurses iconv m pthread dl compression'.split(),name)
         if name not in system: system.append(name)
-    check({'edit','z','xml2'}<=set(system),system)
+    check({'z','xml2'}<=set(system),system)
+    reported=system.copy()
+    # The selected X86 closure does not include the optional LineEditor.
+    # Preserve the approved SDK runtime selection and test both link sets.
+    if 'edit' not in reported:
+        check('libLLVMLineEditor.a' not in names and (sdk/'usr/lib/libedit.tbd').is_file(),'LibEdit')
+        system.append('edit')
+    if 'System' not in system: system.append('System')
+    check(run('b/bin/llvm-config','--host-target')=='unknown','normalized empty triple')
     cfg={}
     for line in P('b/CMakeCache.txt').read_text().splitlines():
         m=re.fullmatch(r'(\w+):[A-Z]+=(.*)',line)
@@ -91,12 +99,15 @@ def package():
     subprocess.run(['xcrun','libtool','-static','-o',archive,*archives],check=True)
     check(run('xcrun','lipo','-archs',archive)=='x86_64','aggregate')
     actual=members(archive)
+    print('Measured member counts',len(expected),len(actual),flush=True)
     check([x[1] for x in actual]==[x[1] for x in expected],'member mismatch')
     exports=set(run('xcrun','nm','-gUj',archive).splitlines())
     check(len(set(p['symbols']))==170 and set(p['symbols'])<=exports,sorted(set(p['symbols'])-exports))
     probe=P('probe.c')
     probe.write_text('#include <llvm-c/Core.h>\n#include <llvm-c/Target.h>\n#include <llvm-c/TargetMachine.h>\n#include <string.h>\nint main(void){LLVMInitializeAllTargetInfos(); LLVMInitializeAllTargets(); LLVMInitializeAllTargetMCs(); LLVMInitializeAllAsmPrinters(); LLVMInitializeAllAsmParsers(); LLVMTargetRef t=0; char *err=0; char *s=LLVMGetDefaultTargetTriple(); if(!s || *s) return 1; LLVMDisposeMessage(s); return LLVMGetTargetFromTriple("x86_64-apple-darwin",&t,&err) || !t;}\n')
     run('xcrun','clang','-Isrc/llvm/include','-Ib/include','-c',probe,'-o','probe.o')
+    run('xcrun','clang++','probe.o','-Wl,-force_load,'+str(archive),*['-l'+x for x in reported],'-o','reported')
+    run('./reported')
     run('xcrun','clang++','probe.o','-Wl,-force_load,'+str(archive),*['-l'+x for x in system],'-o','probe')
     check('libLLVM' not in run('otool','-L','probe'),'dynamic LLVM')
     run('./probe')
@@ -109,8 +120,9 @@ def package():
         dest.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(file,dest)
     save('header-result.json',headers)
+    print('Header comparison',[(k,headers[k]) for k in headers if headers[k]!=p['headers'][k]],flush=True)
     check(headers==p['headers'],[x for x in headers if headers[x]!=p['headers'][x]])
-    save(md/'build-config.json',dict(cache=cfg,components=components,profile=p['target'],version=p['version']))
+    save(md/'build-config.json',dict(llvmConfigSystem=P('system.txt').read_text().split(),normalizedHost='unknown',cache=cfg,components=components,profile=p['target'],version=p['version']))
     save(md/'system-libraries.json',system)
     save(md/'abi-report.json',dict(headers=headers,linkage='static LLVM_BUILD_LLVM_DYLIB undefined',minimum='11.0',host=cfg['LLVM_HOST_TRIPLE'],default=cfg['LLVM_DEFAULT_TARGET_TRIPLE'],probe=run('otool','-L','probe')))
     save(md/'symbols.json',dict(verified=p['symbols'],members=actual,archive=sha(archive)))
