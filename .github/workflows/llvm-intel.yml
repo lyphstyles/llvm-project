@@ -1,0 +1,108 @@
+name: LLVM 21 Intel static dependency
+on:
+  push:
+    branches: [velox-build/llvm21-macos-x86_64]
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository_id == '1064319418' && github.event.repository.private == false && github.run_attempt == 1 && !startsWith(github.event.head_commit.message, 'Verify attested Intel LLVM package')
+    runs-on: macos-26-intel
+    timeout-minutes: 335
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - name: Verify hosted Intel capacity and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          sw_vers
+          echo "$ImageOS $ImageVersion"
+          sysctl hw.logicalcpu hw.memsize
+          df -k "$RUNNER_TEMP"
+          test "$(sysctl -n hw.logicalcpu)" -ge 2
+          test "$(sysctl -n hw.memsize)" -ge 12884901888
+          test "$(df -k "$RUNNER_TEMP" | awk 'END{print $4}')" -ge 16777216
+          xcodebuild -version | grep -Fx 'Build version 17F42'
+          test "$(xcrun --show-sdk-version)" = 26.5
+          xcrun clang --version | grep -F 'clang-2100.1.1.101'
+          git init -q
+          git fetch --depth=1 --no-tags https://github.com/lyphstyles/llvm-project.git "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B monitor.py
+      - name: Upload single dependency
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: velox-llvm-21.0.0git-macos-x86_64-static-${{ github.run_id }}
+          path: velox-llvm-21.0.0git-macos-x86_64-static/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Show bounded diagnostic evidence
+        if: failure()
+        shell: bash
+        run: |
+          for file in toolchain.json missing.txt system.txt header-result.json; do
+            if test -f "$file"; then head -c 10000 "$file"; fi
+          done
+    outputs:
+      digest: ${{ steps.upload.outputs.artifact-digest }}
+  provenance:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-name: velox-llvm-21.0.0git-macos-x86_64-static-${{ github.run_id }}.zip
+          subject-digest: sha256:${{ needs.build.outputs.digest }}
+  verify:
+    if: github.repository_id == '1064319418' && github.event.repository.private == false && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'Verify attested Intel LLVM package')
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      SOURCE_RUN: '51236193780'
+      PRODUCER: '07b8538e6d3557c307f6fb10664493c01deb64b3'
+      ARTIFACT_ID: '17628570593'
+      ARCHIVE: velox-llvm-21.0.0git-macos-x86_64-static-51236193780.zip
+      ZIP_HASH: 'f86614aa93289b0eeec55dc7d03e4bd9608606bb5a1202c5715b21e5b4af2332'
+    steps:
+      - name: Verify exact archive and signer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          test "$(df -k . | awk 'END{print $4}')" -ge 6291456
+          test "$(xcrun --show-sdk-version)" = 26.5
+          xcodebuild -version | grep -Fx 'Build version 17F42'
+          gh --version
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" >info.json
+          jq -e '.expired==false and .size_in_bytes < 524288000 and (.name+".zip")==env.ARCHIVE and .digest==("sha256:"+env.ZIP_HASH) and .workflow_run.head_sha==env.PRODUCER and (.workflow_run.id|tostring)==env.SOURCE_RUN' info.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" >"$ARCHIVE"
+          echo "$ZIP_HASH  $ARCHIVE" | shasum -a 256 -c -
+          gh attestation verify "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/llvm-intel.yml" --source-digest "$PRODUCER" --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+      - name: Inspect members and exercise the C API
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch --depth=1 --no-tags https://github.com/lyphstyles/llvm-project.git "$GITHUB_SHA"
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B check-package.py
